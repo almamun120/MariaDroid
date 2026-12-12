@@ -53,11 +53,15 @@ public class MainActivity extends Activity {
         }
     };
 
-    @Override protected void attachBaseContext(Context base) {
+    static Context localized(Context base) {
         L.lang = base.getSharedPreferences("server", Context.MODE_PRIVATE).getString("lang", "bn");
         Configuration config = new Configuration(base.getResources().getConfiguration());
         config.setLocale(new Locale(L.lang)); // আরবীতে লেআউট ডান থেকে বামে হয়
-        super.attachBaseContext(base.createConfigurationContext(config));
+        return base.createConfigurationContext(config);
+    }
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(localized(base));
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -289,9 +293,9 @@ public class MainActivity extends Activity {
     }
 
     private void databaseMenu(String db) {
-        String[] items = {L.t("টেবিল দেখুন"), L.t("এক্সপোর্ট"), L.t("ইম্পোর্ট"), L.t("ডিলিট")};
+        String[] items = {L.t("টেবিল ম্যানেজার"), L.t("এক্সপোর্ট"), L.t("ইম্পোর্ট"), L.t("ডিলিট")};
         new AlertDialog.Builder(this).setTitle(db).setItems(items, (d, which) -> {
-            if (which == 0) task(() -> server.query("SHOW TABLE STATUS FROM " + Sql.id(db)), r -> show(db, r));
+            if (which == 0) startActivity(new Intent(this, TableActivity.class).putExtra("db", db));
             if (which == 1) pickExport(Collections.singletonList(db), db + ".sql");
             if (which == 2) pickImport(db);
             if (which == 3) confirm("'" + db + L.t("' স্থায়ীভাবে ডিলিট করবেন?"), () -> task(() -> {

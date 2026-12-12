@@ -558,6 +558,19 @@ final class Server {
         out.flush();
     }
 
+    /** বড় ফলাফল মেমরিতে না রেখে সরাসরি ফাইলে। */
+    void queryToFile(String sql, File file) throws Exception {
+        try (OutputStream out = new FileOutputStream(file)) {
+            run(client("mariadb", "--batch", "--quick"),
+                    new ByteArrayInputStream((sql + "\n").getBytes(StandardCharsets.UTF_8)), out);
+        }
+    }
+
+    void exportTable(String database, String table, OutputStream out) throws Exception {
+        run(client("mariadb-dump", "--single-transaction", "--hex-blob", "--triggers", database, table), null, out);
+        out.flush();
+    }
+
     /** .sql বা .sql.gz ইম্পোর্ট। database খালি হলে ফাইলের ভেতরের USE অনুযায়ী যাবে। */
     void importSql(InputStream source, String database) throws Exception {
         BufferedInputStream in = new BufferedInputStream(source);
