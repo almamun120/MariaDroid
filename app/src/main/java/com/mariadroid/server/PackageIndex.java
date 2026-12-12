@@ -60,7 +60,7 @@ final class PackageIndex {
         while (!queue.isEmpty()) {
             String want = queue.poll();
             Pkg p = packages.containsKey(want) ? packages.get(want) : virtual.get(want);
-            if (p == null) throw new IOException("প্যাকেজ পাওয়া যায়নি: " + want);
+            if (p == null) throw new IOException(L.t("প্যাকেজ পাওয়া যায়নি: ") + want);
             if (result.containsKey(p.name)) continue;
             result.put(p.name, p);
             for (String group : p.depends.split(",")) {

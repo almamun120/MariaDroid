@@ -18,14 +18,14 @@ final class DebArchive {
         byte[] magic = new byte[8];
         in.readFully(magic);
         if (!new String(magic, StandardCharsets.US_ASCII).equals("!<arch>\n"))
-            throw new IOException("সঠিক .deb ফাইল নয়");
+            throw new IOException(L.t("সঠিক .deb ফাইল নয়"));
         byte[] header = new byte[60];
         while (true) {
             in.readFully(header);
             String name = new String(header, 0, 16, StandardCharsets.US_ASCII).trim();
             long size = Long.parseLong(new String(header, 48, 10, StandardCharsets.US_ASCII).trim());
             if (name.startsWith("data.tar")) {
-                if (!name.startsWith("data.tar.xz")) throw new IOException("অজানা কম্প্রেশন: " + name);
+                if (!name.startsWith("data.tar.xz")) throw new IOException(L.t("অজানা কম্প্রেশন: ") + name);
                 return new Limited(in, size);
             }
             skipFully(in, size + (size & 1));
@@ -43,7 +43,7 @@ final class DebArchive {
             long padding = (512 - size % 512) % 512;
 
             if (type == 'L' || type == 'K' || type == 'x' || type == 'g') {
-                if (size > 1 << 20) throw new IOException("tar হেডার অস্বাভাবিক বড়");
+                if (size > 1 << 20) throw new IOException(L.t("tar হেডার অস্বাভাবিক বড়"));
                 byte[] b = new byte[(int) size];
                 new DataInputStream(in).readFully(b);
                 skipFully(in, padding);
@@ -84,7 +84,7 @@ final class DebArchive {
             int n = in.read(b, off, b.length - off);
             if (n < 0) {
                 if (off == 0) return false;
-                throw new EOFException("অসম্পূর্ণ tar");
+                throw new EOFException(L.t("অসম্পূর্ণ tar"));
             }
             off += n;
         }
@@ -127,7 +127,7 @@ final class DebArchive {
         @Override public int read(byte[] b, int off, int len) throws IOException {
             if (left <= 0) return -1;
             int n = in.read(b, off, (int) Math.min(len, left));
-            if (n < 0) throw new EOFException("অসম্পূর্ণ আর্কাইভ");
+            if (n < 0) throw new EOFException(L.t("অসম্পূর্ণ আর্কাইভ"));
             left -= n;
             return n;
         }

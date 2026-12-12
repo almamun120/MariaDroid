@@ -40,6 +40,7 @@ final class Server {
     private Server(Context context) {
         this.context = context;
         prefs = context.getSharedPreferences("server", Context.MODE_PRIVATE);
+        L.lang = prefs.getString("lang", "bn");
         if (!prefs.contains("password")) {
             String chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
             SecureRandom r = new SecureRandom();
@@ -82,7 +83,7 @@ final class Server {
     File configFile() { return new File(context.getFilesDir(), "my.cnf"); }
 
     String readConfig() throws IOException {
-        if (!configFile().exists()) return MyCnf.TEMPLATE;
+        if (!configFile().exists()) return MyCnf.template();
         try (InputStream in = new FileInputStream(configFile())) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             copy(in, out);
@@ -100,7 +101,7 @@ final class Server {
 
     /** সেভ না করেই লেখাটি সার্ভার দিয়ে যাচাই করা (ভুল অপশন ধরা পড়ে)। */
     String checkConfig(String text) throws Exception {
-        if (!installed()) throw new IOException("যাচাই করতে আগে সার্ভার ডাউনলোড করুন");
+        if (!installed()) throw new IOException(L.t("যাচাই করতে আগে সার্ভার ডাউনলোড করুন"));
         File candidate = new File(tmpDir(), "check.cnf");
         File log = new File(tmpDir(), "check.log");
         write(candidate, text);
@@ -109,14 +110,14 @@ final class Server {
             cmd.add("--help");
             cmd.add("--verbose");
             Process p = builder(cmd).redirectErrorStream(true).redirectOutput(log).start();
-            if (p.waitFor() == 0) return "my.cnf-এ কোনো ত্রুটি পাওয়া যায়নি";
+            if (p.waitFor() == 0) return L.t("my.cnf-এ কোনো ত্রুটি পাওয়া যায়নি");
             StringBuilder errors = new StringBuilder();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(
                     new FileInputStream(log), StandardCharsets.UTF_8))) {
                 for (String line; (line = r.readLine()) != null; )
                     if (line.contains("[ERROR]")) errors.append(line).append('\n');
             }
-            throw new IOException("my.cnf-এ ভুল আছে:\n" + (errors.length() > 0 ? errors : tail(log, 2000)));
+            throw new IOException(L.t("my.cnf-এ ভুল আছে:\n") + (errors.length() > 0 ? errors : tail(log, 2000)));
         } finally {
             candidate.delete();
             log.delete();
@@ -134,7 +135,7 @@ final class Server {
             if (abi.equals("x86_64")) return "x86_64";
             if (abi.equals("x86")) return "i686";
         }
-        throw new IOException("এই ডিভাইসের CPU সাপোর্টেড নয়");
+        throw new IOException(L.t("এই ডিভাইসের CPU সাপোর্টেড নয়"));
     }
 
     private String mirror() { return prefs.getString("mirror", DEFAULT_MIRROR).replaceAll("/+$", ""); }
@@ -156,52 +157,82 @@ final class Server {
 
     String latestVersion() throws IOException {
         PackageIndex.Pkg p = fetchIndex().packages.get("mariadb");
-        if (p == null) throw new IOException("রিপোজিটরিতে mariadb নেই");
+        if (p == null) throw new IOException(L.t("রিপোজিটরিতে mariadb নেই"));
         return p.version;
     }
 
     /** নতুন কপি আলাদা ফোল্ডারে বানিয়ে, সফল হলে তবেই পুরোনোটা বদলানো হয়। */
     synchronized void install(Progress progress) throws Exception {
-        if (isRunning()) throw new IOException("আগে সার্ভার বন্ধ করুন");
-        progress.update("প্যাকেজ তালিকা আনা হচ্ছে…");
-        PackageIndex index = fetchIndex();
-        List<PackageIndex.Pkg> list = index.resolve("mariadb");
-
+        InstallProgress state = InstallProgress.CURRENT;
         File staging = new File(context.getFilesDir(), "usr.new");
-        File cache = mkdirs(new File(context.getCacheDir(), "debs"));
-        delete(staging);
-        mkdirs(staging);
-        int n = 0;
-        for (PackageIndex.Pkg p : list) {
-            String label = "(" + (++n) + "/" + list.size() + ") " + p.name;
-            File deb = new File(cache, p.sha256 + ".deb");
-            if (!deb.exists() || !sha256(deb).equals(p.sha256)) {
-                progress.update("ডাউনলোড " + label + " — " + (p.size / 1024) + " KB");
-                try (InputStream in = open(mirror() + "/" + p.filename);
-                     OutputStream out = new FileOutputStream(deb)) {
-                    copy(in, out);
-                }
-                if (!sha256(deb).equals(p.sha256)) {
-                    deb.delete();
-                    throw new IOException("চেকসাম মেলেনি: " + p.name);
-                }
-            }
-            progress.update("ইনস্টল " + label);
-            extract(deb, staging);
-        }
-        if (!new File(staging, "bin/mariadbd").exists()) throw new IOException("mariadbd পাওয়া যায়নি");
+        try {
+            if (isRunning()) throw new IOException(L.t("আগে সার্ভার বন্ধ করুন"));
+            progress.update(L.t("প্যাকেজ তালিকা আনা হচ্ছে…"));
+            PackageIndex index = fetchIndex();
+            List<PackageIndex.Pkg> list = index.resolve("mariadb");
+            long total = 0;
+            for (PackageIndex.Pkg p : list) total += p.size;
+            state.total = total;
+            state.count = list.size();
 
-        File old = new File(context.getFilesDir(), "usr.old");
-        delete(old);
-        if (usr().exists() && !usr().renameTo(old)) throw new IOException("পুরোনো সার্ভার সরানো যায়নি");
-        if (!staging.renameTo(usr())) {
-            old.renameTo(usr());
-            throw new IOException("নতুন সার্ভার বসানো যায়নি");
+            File cache = mkdirs(new File(context.getCacheDir(), "debs"));
+            delete(staging);
+            mkdirs(staging);
+            int n = 0;
+            for (PackageIndex.Pkg p : list) {
+                checkCancelled();
+                String label = "(" + (++n) + "/" + list.size() + ") " + p.name;
+                state.beginPackage(p.name, n, p.size);
+                File deb = new File(cache, p.sha256 + ".deb");
+                if (!deb.exists() || !sha256(deb).equals(p.sha256)) {
+                    progress.update(L.t("ডাউনলোড ") + label);
+                    download(mirror() + "/" + p.filename, deb);
+                    if (!sha256(deb).equals(p.sha256)) {
+                        deb.delete();
+                        throw new IOException(L.t("চেকসাম মেলেনি: ") + p.name);
+                    }
+                }
+                state.installingPackage();
+                progress.update(L.t("ইনস্টল ") + label);
+                extract(deb, staging);
+                state.finishPackage();
+            }
+            checkCancelled();
+            if (!new File(staging, "bin/mariadbd").exists()) throw new IOException(L.t("mariadbd পাওয়া যায়নি"));
+
+            File old = new File(context.getFilesDir(), "usr.old");
+            delete(old);
+            if (usr().exists() && !usr().renameTo(old)) throw new IOException(L.t("পুরোনো সার্ভার সরানো যায়নি"));
+            if (!staging.renameTo(usr())) {
+                old.renameTo(usr());
+                throw new IOException(L.t("নতুন সার্ভার বসানো যায়নি"));
+            }
+            delete(old);
+            delete(cache);
+            prefs.edit().putString("version", index.packages.get("mariadb").version).apply();
+            progress.update(L.t("সার্ভার ইনস্টল সম্পন্ন"));
+        } catch (Exception e) {
+            state.error = state.cancelled ? L.t("ডাউনলোড বাতিল হয়েছে") : String.valueOf(e.getMessage());
+            throw new IOException(state.error, e);
+        } finally {
+            delete(staging);
+            state.active = false;
         }
-        delete(old);
-        delete(cache);
-        prefs.edit().putString("version", index.packages.get("mariadb").version).apply();
-        progress.update("সার্ভার ইনস্টল সম্পন্ন");
+    }
+
+    private static void checkCancelled() throws IOException {
+        if (InstallProgress.CURRENT.cancelled) throw new IOException(L.t("ডাউনলোড বাতিল হয়েছে"));
+    }
+
+    private void download(String url, File file) throws IOException {
+        try (InputStream in = open(url); OutputStream out = new FileOutputStream(file)) {
+            byte[] buf = new byte[32768];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                checkCancelled();
+                out.write(buf, 0, n);
+                InstallProgress.CURRENT.received(n, android.os.SystemClock.elapsedRealtime());
+            }
+        }
     }
 
     private void extract(File deb, final File root) throws IOException {
@@ -214,7 +245,7 @@ final class Server {
                 File f = new File(root, p.substring(marker.length()));
                 File parent = mkdirs(f.getParentFile());
                 if (!(parent.getCanonicalPath() + "/").startsWith(base))
-                    throw new IOException("অনিরাপদ পাথ: " + path);
+                    throw new IOException(L.t("অনিরাপদ পাথ: ") + path);
                 return f;
             }
             public void directory(String path) throws IOException {
@@ -255,7 +286,7 @@ final class Server {
     }
 
     synchronized void uninstall() throws IOException {
-        if (isRunning()) throw new IOException("আগে সার্ভার বন্ধ করুন");
+        if (isRunning()) throw new IOException(L.t("আগে সার্ভার বন্ধ করুন"));
         delete(usr());
         prefs.edit().remove("version").apply();
     }
@@ -297,12 +328,12 @@ final class Server {
 
     private void initializeData(Progress progress) throws Exception {
         File data = dataDir();
-        if (!data.isDirectory() && !data.mkdirs()) throw new IOException("ডাটা ফোল্ডার তৈরি করা যায়নি: " + data);
+        if (!data.isDirectory() && !data.mkdirs()) throw new IOException(L.t("ডাটা ফোল্ডার তৈরি করা যায়নি: ") + data);
         String[] existing = data.list();
-        if (existing == null) throw new IOException("ডাটা ফোল্ডার পড়া যাচ্ছে না (স্টোরেজ পারমিশন দিন): " + data);
+        if (existing == null) throw new IOException(L.t("ডাটা ফোল্ডার পড়া যাচ্ছে না (স্টোরেজ পারমিশন দিন): ") + data);
         if (existing.length > 0)
-            throw new IOException("ফোল্ডারটি খালি নয় এবং এতে ডাটাবেসও নেই। খালি ফোল্ডার বেছে নিন: " + data);
-        progress.update("নতুন ডাটাবেস তৈরি হচ্ছে…");
+            throw new IOException(L.t("ফোল্ডারটি খালি নয় এবং এতে ডাটাবেসও নেই। খালি ফোল্ডার বেছে নিন: ") + data);
+        progress.update(L.t("নতুন ডাটাবেস তৈরি হচ্ছে…"));
 
         File script = new File(tmpDir(), "bootstrap.sql");
         try (OutputStream out = new FileOutputStream(script)) {
@@ -315,7 +346,7 @@ final class Server {
             append(out, share, "maria_add_gis_sp_bootstrap.sql", false);
             append(out, share, "mariadb_sys_schema.sql", false);
         }
-        if (!configFile().exists()) saveConfig(MyCnf.TEMPLATE);
+        if (!configFile().exists()) saveConfig(MyCnf.template());
         List<String> cmd = serverCommand(configFile());
         cmd.add("--bootstrap");
         cmd.add("--log-warnings=0");
@@ -330,7 +361,7 @@ final class Server {
             // ফোল্ডারটি আগে খালি ছিল, তাই আধা-তৈরি ফাইলগুলো মুছে ফেলা নিরাপদ
             File[] partial = data.listFiles();
             if (partial != null) for (File f : partial) delete(f);
-            throw new IOException("ডাটাবেস তৈরি ব্যর্থ:\n" + tail(log, 3000));
+            throw new IOException(L.t("ডাটাবেস তৈরি ব্যর্থ:\n") + tail(log, 3000));
         }
     }
 
@@ -339,7 +370,7 @@ final class Server {
         if (required) {
             f = new File(share, "mariadb_" + name + ".sql");
             if (!f.exists()) f = new File(share, "mysql_" + name + ".sql");
-            if (!f.exists()) throw new IOException("ফাইল নেই: " + name);
+            if (!f.exists()) throw new IOException(L.t("ফাইল নেই: ") + name);
         }
         if (!f.exists()) return;
         try (InputStream in = new FileInputStream(f)) { copy(in, out); }
@@ -360,17 +391,17 @@ final class Server {
     }
 
     synchronized void start(Progress progress) throws Exception {
-        if (!installed()) throw new IOException("আগে সার্ভার ডাউনলোড করুন");
+        if (!installed()) throw new IOException(L.t("আগে সার্ভার ডাউনলোড করুন"));
         if (isRunning()) return;
         if (!dataInitialized()) {
             initializeData(progress);
             new File(dataDir(), ".root_ready").delete();
         }
-        progress.update("সার্ভার চালু হচ্ছে…");
+        progress.update(L.t("সার্ভার চালু হচ্ছে…"));
         socket().delete();
         if (logFile().length() > 2_000_000) logFile().delete();
 
-        if (!configFile().exists()) saveConfig(MyCnf.TEMPLATE);
+        if (!configFile().exists()) saveConfig(MyCnf.template());
         Map<String, String> own = MyCnf.serverOptions(readConfig());
         List<String> cmd = serverCommand(configFile());
         cmd.add("--socket=" + socket());
@@ -413,14 +444,14 @@ final class Server {
             for (int i = 0; i < 120; i++) {
                 Thread.sleep(500);
                 if (!process.isAlive())
-                    throw new IOException("সার্ভার বন্ধ হয়ে গেছে:\n" + tail(logFile(), 3000));
+                    throw new IOException(L.t("সার্ভার বন্ধ হয়ে গেছে:\n") + tail(logFile(), 3000));
                 if (connectable() && (!setRoot || ping())) {
                     if (setRoot) marker.createNewFile();
-                    progress.update("সার্ভার চালু আছে, পোর্ট " + port());
+                    progress.update(L.t("সার্ভার চালু আছে, পোর্ট ") + port());
                     return;
                 }
             }
-            throw new IOException("সার্ভার সাড়া দিচ্ছে না। লগ দেখুন।");
+            throw new IOException(L.t("সার্ভার সাড়া দিচ্ছে না। লগ দেখুন।"));
         } finally {
             init.delete();
         }
@@ -432,7 +463,7 @@ final class Server {
 
     synchronized void stop(Progress progress) throws Exception {
         if (!isRunning()) return;
-        progress.update("সার্ভার বন্ধ হচ্ছে…");
+        progress.update(L.t("সার্ভার বন্ধ হচ্ছে…"));
         try {
             run(client("mariadb-admin", "shutdown"), null, null);
         } catch (Exception e) {
@@ -448,9 +479,9 @@ final class Server {
             }
         }
         for (int i = 0; i < 120 && isRunning(); i++) Thread.sleep(500);
-        if (isRunning()) throw new IOException("সার্ভার বন্ধ হয়নি");
+        if (isRunning()) throw new IOException(L.t("সার্ভার বন্ধ হয়নি"));
         process = null;
-        progress.update("সার্ভার বন্ধ হয়েছে");
+        progress.update(L.t("সার্ভার বন্ধ হয়েছে"));
     }
 
     // ---------- SQL ও টুল ----------
@@ -517,7 +548,7 @@ final class Server {
     }
 
     void export(List<String> databases, OutputStream target, boolean gzip) throws Exception {
-        if (databases.isEmpty()) throw new IOException("এক্সপোর্ট করার মতো ডাটাবেস নেই");
+        if (databases.isEmpty()) throw new IOException(L.t("এক্সপোর্ট করার মতো ডাটাবেস নেই"));
         List<String> cmd = client("mariadb-dump", "--single-transaction", "--routines",
                 "--triggers", "--events", "--hex-blob", "--databases");
         cmd.addAll(databases);
@@ -562,17 +593,17 @@ final class Server {
 
     /** বর্তমান ডাটা নতুন (খালি) ফোল্ডারে কপি করে সেটিকে সক্রিয় করে। পুরোনোটি থেকে যায়। */
     synchronized void changeDataDir(File target, boolean copyData) throws IOException {
-        if (isRunning()) throw new IOException("আগে সার্ভার বন্ধ করুন");
-        if (!target.isAbsolute()) throw new IOException("পূর্ণ পাথ দিন, যেমন /storage/emulated/0/MariaDB");
+        if (isRunning()) throw new IOException(L.t("আগে সার্ভার বন্ধ করুন"));
+        if (!target.isAbsolute()) throw new IOException(L.t("পূর্ণ পাথ দিন, যেমন /storage/emulated/0/MariaDB"));
         if (!target.isDirectory() && !target.mkdirs())
-            throw new IOException("ফোল্ডার তৈরি করা যায়নি। স্টোরেজ পারমিশন আছে কিনা দেখুন।");
+            throw new IOException(L.t("ফোল্ডার তৈরি করা যায়নি। স্টোরেজ পারমিশন আছে কিনা দেখুন।"));
         String[] content = target.list();
-        if (content == null || !target.canWrite()) throw new IOException("ফোল্ডারে লেখার অনুমতি নেই");
+        if (content == null || !target.canWrite()) throw new IOException(L.t("ফোল্ডারে লেখার অনুমতি নেই"));
         File current = dataDir();
         if (copyData && current.isDirectory() && !current.equals(target)) {
-            if (content.length > 0) throw new IOException("ডাটা কপি করতে হলে ফোল্ডারটি খালি হতে হবে");
+            if (content.length > 0) throw new IOException(L.t("ডাটা কপি করতে হলে ফোল্ডারটি খালি হতে হবে"));
             if ((target.getCanonicalPath() + "/").startsWith(current.getCanonicalPath() + "/"))
-                throw new IOException("বর্তমান ডাটা ফোল্ডারের ভেতরে রাখা যাবে না");
+                throw new IOException(L.t("বর্তমান ডাটা ফোল্ডারের ভেতরে রাখা যাবে না"));
             copyTree(current, target);
         }
         prefs.edit().putString("datadir", target.getPath()).apply();
@@ -581,7 +612,7 @@ final class Server {
     void resetRootPassword(String password) throws IOException {
         prefs.edit().putString("password", password).apply();
         File marker = new File(dataDir(), ".root_ready");
-        if (marker.exists() && !marker.delete()) throw new IOException("পাসওয়ার্ড রিসেট করা যায়নি");
+        if (marker.exists() && !marker.delete()) throw new IOException(L.t("পাসওয়ার্ড রিসেট করা যায়নি"));
     }
 
     static boolean hasStorage(Context c) {
@@ -598,7 +629,7 @@ final class Server {
                     if (a instanceof Inet4Address && !a.isLoopbackAddress())
                         b.append(a.getHostAddress()).append("  ");
         } catch (Exception ignored) { }
-        return b.length() == 0 ? "নেটওয়ার্ক নেই" : b.toString().trim();
+        return b.length() == 0 ? L.t("নেটওয়ার্ক নেই") : b.toString().trim();
     }
 
     // ---------- ফাইল ----------
@@ -609,9 +640,9 @@ final class Server {
 
     private static void copyTree(File from, File to) throws IOException {
         if (from.isDirectory()) {
-            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("তৈরি করা যায়নি: " + to);
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException(L.t("তৈরি করা যায়নি: ") + to);
             File[] children = from.listFiles();
-            if (children == null) throw new IOException("পড়া যায়নি: " + from);
+            if (children == null) throw new IOException(L.t("পড়া যায়নি: ") + from);
             for (File c : children) copyTree(c, new File(to, c.getName()));
         } else {
             try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
